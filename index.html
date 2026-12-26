@@ -90,7 +90,7 @@
     position: absolute;
     top: max(76px, calc(env(safe-area-inset-top) + 64px));
     right: 12px;
-    z-index: 9;
+    z-index: 15;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -105,6 +105,14 @@
     text-transform: uppercase;
     pointer-events: none;
     backdrop-filter: blur(6px);
+  }
+  .video-loading-pill.retryable {
+    pointer-events: auto;
+    cursor: pointer;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-color: rgba(230, 184, 92, 0.75);
+    color: var(--gold-bright, #e6b85c);
   }
   .video-loading-dot {
     width: 6px;
@@ -343,7 +351,7 @@
   }
 
   .subtitle-footer {
-    margin-top: 10px;
+    margin-top: 6px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -351,6 +359,19 @@
     color: var(--gold);
     letter-spacing: 0.08em;
     text-transform: uppercase;
+  }
+  .tap-continue-btn {
+    background: none;
+    border: 0;
+    padding: 0 6px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: pointer;
   }
 
   .beat-dots {
@@ -652,10 +673,10 @@
   <canvas id="stage-canvas"></canvas>
   <video id="stage-video" muted loop playsinline autoplay preload="auto" aria-hidden="true"></video>
   <audio id="ambience-audio" loop preload="auto" muted aria-hidden="true"></audio>
-  <div class="video-loading-pill hidden" id="video-loading" aria-live="polite">
+  <button class="video-loading-pill hidden" id="video-loading" type="button" aria-live="polite" disabled>
     <span class="video-loading-dot"></span>
-    <span>Loading scene</span>
-  </div>
+    <span id="video-loading-label">Loading scene</span>
+  </button>
   <div class="film-vignette"></div>
   <div class="flash-overlay" id="flash-overlay"></div>
   <div class="fade-overlay" id="fade-overlay"></div>
@@ -692,7 +713,7 @@
       <p class="scene-prose" id="scene-prose" hidden></p>
       <div class="subtitle-footer">
         <div class="beat-dots" id="beat-dots"></div>
-        <span>Tap to continue ›</span>
+        <button class="tap-continue-btn" id="btn-tap-continue" type="button">Tap to continue ›</button>
       </div>
     </div>
 
@@ -1038,12 +1059,29 @@
   const btnContinueSave = document.getElementById('btn-continue-save');
   const stageVideo = document.getElementById('stage-video');
   const videoLoading = document.getElementById('video-loading');
+  const videoLoadingLabel = document.getElementById('video-loading-label');
+  const btnTapContinue = document.getElementById('btn-tap-continue');
   const VIDEO_CHAPTERS = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   let currentVideoSrc = null;
-  let lastVideoScreen = null;
   let videoWatchdog = null;
   let videoLastTime = -1;
   let videoStallTicks = 0;
+  let wantVideoPlaying = false;
+  let internalVideoReset = false;
+
+  function showVideoLoading(retryable) {
+    videoLoadingLabel.textContent = retryable ? 'Tap to retry' : 'Loading scene';
+    videoLoading.disabled = !retryable;
+    videoLoading.classList.toggle('retryable', retryable);
+    videoLoading.classList.remove('hidden');
+  }
+
+  function hideVideoLoading() {
+    videoLoadingLabel.textContent = 'Loading scene';
+    videoLoading.disabled = true;
+    videoLoading.classList.remove('retryable');
+    videoLoading.classList.add('hidden');
+  }
 
   function clearVideoWatchdog() {
     if (videoWatchdog) {
@@ -1054,9 +1092,34 @@
 
   function fallbackVideoToCanvas() {
     clearVideoWatchdog();
+    wantVideoPlaying = false;
     stageVideo.classList.remove('active');
-    videoLoading.classList.add('hidden');
+    hideVideoLoading();
+    internalVideoReset = true;
     try { stageVideo.pause(); } catch {}
+    internalVideoReset = false;
+  }
+
+  function retryStageVideo(expectedSrc) {
+    const src = expectedSrc || currentVideoSrc;
+    if (!src || currentVideoSrc !== src) return;
+    wantVideoPlaying = true;
+    stageVideo.classList.add('active');
+    showVideoLoading(false);
+    if (stageVideo.error || stageVideo.networkState === 3 || stageVideo.readyState === 0) {
+      stageVideo.load();
+    }
+    startVideoWatchdog(src);
+    const p = stageVideo.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        if (stageVideo.error || stageVideo.networkState === 3) {
+          fallbackVideoToCanvas();
+        } else {
+          showVideoLoading(true);
+        }
+      });
+    }
   }
 
   function startVideoWatchdog(expectedSrc) {
@@ -1075,33 +1138,54 @@
       if (stageVideo.readyState >= 2 && !stageVideo.paused && stageVideo.currentTime !== videoLastTime) {
         videoLastTime = stageVideo.currentTime;
         videoStallTicks = 0;
-        videoLoading.classList.add('hidden');
+        hideVideoLoading();
         stageVideo.classList.add('active');
-      } else {
+      } else if (wantVideoPlaying) {
         videoStallTicks++;
-        if (videoStallTicks >= 8) {
-          fallbackVideoToCanvas();
-        }
+        stageVideo.classList.add('active');
+        showVideoLoading(videoStallTicks >= 8);
       }
     }, 500);
   }
 
+  videoLoading.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!videoLoading.disabled) retryStageVideo();
+  });
+
   stageVideo.addEventListener('canplay', () => {
-    videoLoading.classList.add('hidden');
-    if (currentVideoSrc && !stageVideo.error) stageVideo.classList.add('active');
+    if (!currentVideoSrc || stageVideo.error) return;
+    stageVideo.classList.add('active');
+    if (wantVideoPlaying && stageVideo.paused) {
+      const p = stageVideo.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => showVideoLoading(true));
+      }
+    } else if (!stageVideo.paused) {
+      hideVideoLoading();
+    }
   });
   stageVideo.addEventListener('playing', () => {
-    videoLoading.classList.add('hidden');
-    if (currentVideoSrc && !stageVideo.error) stageVideo.classList.add('active');
+    if (!currentVideoSrc || stageVideo.error) return;
+    wantVideoPlaying = true;
+    stageVideo.classList.add('active');
+    hideVideoLoading();
   });
   stageVideo.addEventListener('waiting', () => {
-    if (currentVideoSrc && stageVideo.classList.contains('active')) {
-      videoLoading.classList.remove('hidden');
+    if (currentVideoSrc && !stageVideo.error) {
+      stageVideo.classList.add('active');
+      showVideoLoading(false);
     }
   });
   stageVideo.addEventListener('stalled', () => {
-    if (currentVideoSrc && stageVideo.readyState < 2) {
-      videoLoading.classList.remove('hidden');
+    if (currentVideoSrc && !stageVideo.error && stageVideo.readyState < 3) {
+      stageVideo.classList.add('active');
+      showVideoLoading(false);
+    }
+  });
+  stageVideo.addEventListener('pause', () => {
+    if (stageVideo.readyState >= 2 && !stageVideo.ended && !internalVideoReset) {
+      wantVideoPlaying = false;
     }
   });
   stageVideo.addEventListener('error', () => {
@@ -1112,50 +1196,51 @@
     const targetIdx = state.screen === 'title' ? 0 : (state.screen === 'play' ? state.chapterIndex : null);
     if (targetIdx === null || !VIDEO_CHAPTERS.has(targetIdx)) {
       clearVideoWatchdog();
-      lastVideoScreen = state.screen;
+      wantVideoPlaying = false;
       if (currentVideoSrc !== null) {
         currentVideoSrc = null;
         stageVideo.classList.remove('active');
-        videoLoading.classList.add('hidden');
+        hideVideoLoading();
+        internalVideoReset = true;
         stageVideo.pause();
         stageVideo.removeAttribute('src');
         stageVideo.removeAttribute('poster');
         stageVideo.load();
+        internalVideoReset = false;
       }
       return;
     }
     const pad = String(targetIdx).padStart(2, '0');
     const src = `assets/videos/ch${pad}.mp4`;
     const poster = `assets/posters/ch${pad}.jpg`;
-    const screenChanged = lastVideoScreen !== state.screen;
-    lastVideoScreen = state.screen;
 
     if (currentVideoSrc === src) {
-      if (screenChanged && (stageVideo.paused || !stageVideo.classList.contains('active'))) {
-        // Retry playback on explicit screen transition (e.g. title -> play)
-        stageVideo.classList.add('active');
-        videoLoading.classList.remove('hidden');
-        if (stageVideo.error || stageVideo.networkState === 3) {
-          stageVideo.load();
-        }
-        startVideoWatchdog(src);
-        const retry = stageVideo.play();
-        if (retry && typeof retry.catch === 'function') retry.catch(() => fallbackVideoToCanvas());
+      if (stageVideo.paused || !stageVideo.classList.contains('active')) {
+        retryStageVideo(src);
       }
       return;
     }
 
     currentVideoSrc = src;
+    wantVideoPlaying = true;
     stageVideo.poster = poster;
     stageVideo.src = src;
     stageVideo.muted = true;
     stageVideo.loop = true;
     stageVideo.playsInline = true;
     stageVideo.classList.add('active');
-    videoLoading.classList.remove('hidden');
+    showVideoLoading(false);
     startVideoWatchdog(src);
     const p = stageVideo.play();
-    if (p && typeof p.catch === 'function') p.catch(() => fallbackVideoToCanvas());
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        if (stageVideo.error || stageVideo.networkState === 3) {
+          fallbackVideoToCanvas();
+        } else {
+          showVideoLoading(true);
+        }
+      });
+    }
   }
 
   function triggerFlash() {
@@ -1228,8 +1313,7 @@
         const caption = sentenceEnd >= 0 ? fullBeat.slice(0, sentenceEnd + 1) : fullBeat;
         subtitleText.textContent = caption.length > 150 ? `${caption.slice(0, 147).trimEnd()}…` : caption;
         sceneProse.textContent = ch.beats.join('\n\n');
-        sceneProse.hidden = true;
-        readScene.setAttribute('aria-expanded', 'false');
+        setReaderExpanded(false);
         beatDots.innerHTML = '';
         ch.beats.forEach((_, idx) => {
           const dot = document.createElement('span');
@@ -1302,12 +1386,16 @@
     }
   }
 
+  function setReaderExpanded(expanded) {
+    readScene.setAttribute('aria-expanded', String(expanded));
+    readScene.textContent = expanded ? 'Close scene' : 'Read the scene';
+    sceneProse.hidden = !expanded;
+  }
+
   readScene.addEventListener('click', (event) => {
     event.stopPropagation();
     const expanded = readScene.getAttribute('aria-expanded') === 'true';
-    readScene.setAttribute('aria-expanded', String(!expanded));
-    readScene.textContent = expanded ? 'Read the scene' : 'Close scene';
-    sceneProse.hidden = expanded;
+    setReaderExpanded(!expanded);
   });
 
   function chooseOption(idx) {
@@ -1428,6 +1516,10 @@
   tapZone.addEventListener('click', advanceBeat);
   tapZone.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); advanceBeat(); }
+  });
+  btnTapContinue.addEventListener('click', (event) => {
+    event.stopPropagation();
+    advanceBeat();
   });
 
   // --- Read-only QA Test Hook ---
