@@ -43,24 +43,19 @@
   .app-frame {
     position: relative;
     width: 100%;
-    max-width: 460px;
+    max-width: none;
     height: 100dvh;
-    max-height: 920px;
     background: var(--surface);
     overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
     touch-action: manipulation;
     box-shadow: 0 0 80px rgba(0, 0, 0, 0.95);
-    border-left: 1px solid rgba(201, 154, 59, 0.16);
-    border-right: 1px solid rgba(201, 154, 59, 0.16);
   }
 
   @media (max-width: 480px) {
     .app-frame {
       max-width: 100%;
-      max-height: 100dvh;
-      border: none;
     }
   }
 
@@ -298,17 +293,53 @@
     border-radius: 10px;
     padding: 14px 16px 12px;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.75);
-    pointer-events: none;
+    pointer-events: auto;
   }
 
   .subtitle-text {
     font-family: var(--font-serif);
-    font-size: 19px;
-    line-height: 1.38;
+    font-size: 17px;
+    line-height: 1.3;
     font-weight: 600;
     color: #f8f1e3;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
     margin: 0;
+  }
+
+  .scene-caption {
+    max-width: 42rem;
+    margin: 0 auto;
+    width: 100%;
+    background: linear-gradient(180deg, rgba(14, 11, 9, 0.62), rgba(10, 8, 6, 0.84));
+    border: 1px solid rgba(201, 154, 59, 0.28);
+    border-radius: 10px;
+    padding: 11px 14px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.65);
+  }
+  .read-scene {
+    display: block;
+    margin: 8px 0 0 auto;
+    padding: 8px 10px;
+    min-height: 44px;
+    border: 1px solid rgba(201,154,59,.4);
+    border-radius: 7px;
+    background: rgba(14,12,10,.78);
+    color: var(--gold-bright);
+    font: 600 11px var(--font-sans);
+    cursor: pointer;
+  }
+  .scene-prose {
+    margin: 8px 0 0;
+    max-height: 28dvh;
+    overflow: auto;
+    color: #ece0c8;
+    font: 15px/1.4 var(--font-serif);
+    white-space: pre-wrap;
+  }
+  .scene-prose[hidden] { display: none; }
+  @media (min-width: 700px) {
+    .stage-bottom { padding-left: 5vw; padding-right: 5vw; }
+    .choices-list, .outcome-panel, .scene-caption { max-width: 760px; }
   }
 
   .subtitle-footer {
@@ -402,6 +433,10 @@
     flex-direction: column;
     gap: 10px;
     box-shadow: 0 10px 36px rgba(0, 0, 0, 0.88);
+  }
+  .outcome-text {
+    margin: 0;
+    line-height: 1.38;
   }
 
   .outcome-deltas {
@@ -651,8 +686,10 @@
 
   <!-- Bottom Subtitle / Choice / Outcome Layer -->
   <section class="stage-bottom hidden" id="stage-bottom">
-    <div class="subtitle-card hidden" id="subtitle-card">
+    <div class="subtitle-card scene-caption hidden" id="subtitle-card">
       <p class="subtitle-text" id="subtitle-text"></p>
+      <button class="read-scene" id="read-scene" type="button" aria-expanded="false">Read the scene</button>
+      <p class="scene-prose" id="scene-prose" hidden></p>
       <div class="subtitle-footer">
         <div class="beat-dots" id="beat-dots"></div>
         <span>Tap to continue ›</span>
@@ -986,6 +1023,8 @@
   const stageBottom = document.getElementById('stage-bottom');
   const subtitleCard = document.getElementById('subtitle-card');
   const subtitleText = document.getElementById('subtitle-text');
+  const sceneProse = document.getElementById('scene-prose');
+  const readScene = document.getElementById('read-scene');
   const beatDots = document.getElementById('beat-dots');
   const choicesList = document.getElementById('choices-list');
   const outcomePanel = document.getElementById('outcome-panel');
@@ -1184,7 +1223,13 @@
         choicesList.classList.add('hidden');
         outcomePanel.classList.add('hidden');
 
-        subtitleText.textContent = ch.beats[state.beatIndex];
+        const fullBeat = ch.beats[state.beatIndex];
+        const sentenceEnd = fullBeat.search(/[.!?](?:[”\"])?(?:\s|$)/);
+        const caption = sentenceEnd >= 0 ? fullBeat.slice(0, sentenceEnd + 1) : fullBeat;
+        subtitleText.textContent = caption.length > 150 ? `${caption.slice(0, 147).trimEnd()}…` : caption;
+        sceneProse.textContent = ch.beats.join('\n\n');
+        sceneProse.hidden = true;
+        readScene.setAttribute('aria-expanded', 'false');
         beatDots.innerHTML = '';
         ch.beats.forEach((_, idx) => {
           const dot = document.createElement('span');
@@ -1256,6 +1301,14 @@
       renderUI();
     }
   }
+
+  readScene.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const expanded = readScene.getAttribute('aria-expanded') === 'true';
+    readScene.setAttribute('aria-expanded', String(!expanded));
+    readScene.textContent = expanded ? 'Read the scene' : 'Close scene';
+    sceneProse.hidden = expanded;
+  });
 
   function chooseOption(idx) {
     if (state.screen !== 'play' || state.showingOutcome) return;
@@ -1676,9 +1729,12 @@
   // 3D-Style Volumetric Character Renderer
   function drawCharacter(role, x, y, scale, facing, t, torchGlow, rankLevel) {
     ctx.save();
-    const breathe = Math.sin(t * 1.8 + (facing > 0 ? 0 : 1.5)) * 2.2;
-    ctx.translate(x, y + breathe);
+    const phase = t * 2.5 + (facing > 0 ? 0 : 1.5);
+    const stride = Math.sin(phase);
+    const breathe = Math.sin(t * 1.8 + phase) * 2.2;
+    ctx.translate(x + Math.sin(phase * 0.5) * 9, y + breathe + Math.abs(stride) * 3);
     ctx.scale(scale * facing, scale);
+    ctx.rotate(stride * 0.018);
 
     // Palette per character archetype
     const styles = {
@@ -1974,7 +2030,7 @@
     ctx.clearRect(0, 0, cw, ch);
 
     // Subtle slow cinematic push-in
-    const zoom = 1 + Math.sin(t * 0.25) * 0.015;
+    const zoom = 1 + ((t % 9) / 9) * 0.035;
     ctx.save();
     ctx.translate(cw * 0.5, ch * 0.5);
     ctx.scale(zoom, zoom);
@@ -2001,7 +2057,8 @@
     }
 
     // Characters
-    const rankLevel = state.chapterIndex >= 14 ? 4 : state.chapterIndex >= 10 ? 3 : state.chapterIndex >= 6 ? 2 : 1;
+    const rank = rankFor(state);
+    const rankLevel = rank.startsWith('Primus Pilus') ? 4 : rank === 'Senior Centurion' ? 3 : rank === 'Centurion' ? 3 : rank === 'Optio' ? 2 : 1;
     const chars = scene.chars || ['protagonist'];
     if (chars.length === 1) {
       drawCharacter(chars[0], cw * 0.34 + parallaxX, ch * 0.59 + parallaxY * 0.6, 1.08, 1, t, torchFlicker, rankLevel);
